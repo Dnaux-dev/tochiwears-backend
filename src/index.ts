@@ -16,19 +16,21 @@ import { startHousekeeping } from './jobs/reservation-expiry';
 const app = new Hono();
 
 /**
- * CORS: only origins listed in CORS_ORIGINS (comma-separated) get CORS headers.
- * Required because credentials are allowed — a wildcard would let any site
- * make authenticated requests if cookie sessions are ever used.
+ * CORS: CORS_ORIGINS is a comma-separated list of allowed origins, or "*" to
+ * allow any site. "*" is safe here because auth is Bearer-token only (no
+ * cookies — see lib/middleware.ts). The calling origin is echoed back rather
+ * than sending a literal "*", so requests made with credentials still work.
  */
 const allowedOrigins = (process.env.CORS_ORIGINS || 'http://localhost:3000')
   .split(',')
   .map((o) => o.trim().replace(/\/+$/, ''))
   .filter(Boolean);
+const allowAnyOrigin = allowedOrigins.includes('*');
 
 app.use(
   '*',
   cors({
-    origin: (origin) => (allowedOrigins.includes(origin) ? origin : null),
+    origin: (origin) => (allowAnyOrigin || allowedOrigins.includes(origin) ? origin || '*' : null),
     allowHeaders: ['Content-Type', 'Authorization'],
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,

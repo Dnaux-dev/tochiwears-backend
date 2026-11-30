@@ -1,5 +1,4 @@
 import type { Context, Next } from 'hono';
-import { getCookie } from 'hono/cookie';
 import { db } from '@/db';
 import { sessions, users, type User, type Session } from '@/db/schema';
 import { eq, and, gt } from 'drizzle-orm';
@@ -12,10 +11,14 @@ export interface AuthContext {
 /** Hono env for routers that sit behind requireAuth / requireAdmin. */
 export type AppEnv = { Variables: AuthContext };
 
+/**
+ * Bearer tokens only. Cookies are deliberately not accepted: that is what
+ * makes it safe for CORS to allow any origin (CORS_ORIGINS=*), since another
+ * site can't read a user's token, but a browser would attach their cookies.
+ */
 function readToken(c: Context): string | undefined {
   const header = c.req.header('Authorization');
-  const bearer = header?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim();
-  return bearer || getCookie(c, 'session') || undefined;
+  return header?.match(/^Bearer\s+(.+)$/i)?.[1]?.trim() || undefined;
 }
 
 async function loadSession(c: Context): Promise<AuthContext | null> {

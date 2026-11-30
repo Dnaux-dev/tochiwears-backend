@@ -75,7 +75,7 @@ export const sessions = pgTable(
     /** e.g. "OAuth", "password" */
     provider: text('provider').notNull().default('password'),
     /**
-     * Session token. Stored in httpOnly cookie.
+     * Session token, sent by clients as `Authorization: Bearer <token>`.
      * Generate with crypto.randomBytes(32).toString('hex')
      */
     token: text('token').notNull().unique(),
