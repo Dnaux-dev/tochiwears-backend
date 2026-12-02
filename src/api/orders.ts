@@ -11,6 +11,7 @@ import { getAuth, type AppEnv } from '@/lib/middleware';
 import { createOrderSchema, paginationSchema, uuidParam } from '@/lib/validation';
 import { ApiError, parseBody, parseQuery } from '@/lib/http';
 import { getOrderWithItems, placeOrder, transitionOrder } from '@/lib/orders';
+import { listPayments, publicPayment, refreshOrderPayments, startPayment } from '@/lib/payments';
 
 const app = new Hono<AppEnv>();
 
@@ -54,7 +55,47 @@ app.get('/', async (c) => {
  */
 app.get('/:orderId', async (c) => {
   const { user } = getAuth(c);
-  return c.json({ data: forCustomer(await getOwnOrder(user.id, c.req.param('orderId'))) });
+  const order = await getOwnOrder(user.id, c.req.param('orderId'));
+  const orderPayments = await listPayments(order.id);
+  return c.json({ data: { ...forCustomer(order), payments: orderPayments.map(publicPayment) } });
+});
+
+/**
+ * POST /orders/:orderId/pay
+ * Starts (or resumes) Monnify checkout for a pending order. Redirect the
+ * customer to data.checkoutUrl. Afterwards Monnify sends them to
+ * PAYMENT_REDIRECT_URL?orderId=…&paymentReference=…
+ */
+app.post('/:orderId/pay', async (c) => {
+  const { user } = getAuth(c);
+  const order = await getOwnOrder(user.id, c.req.param('orderId'));
+  const { payment, reused } = await startPayment(user, order.id);
+  return c.json({
+    data: {
+      checkoutUrl: payment.checkoutUrl,
+      paymentReference: payment.reference,
+      amountKobo: payment.amountKobo,
+      reused,
+    },
+  });
+});
+
+/**
+ * POST /orders/:orderId/verify-payment
+ * Call from the payment-complete page: checks with Monnify and updates the order.
+ */
+app.post('/:orderId/verify-payment', async (c) => {
+  const { user } = getAuth(c);
+  const order = await getOwnOrder(user.id, c.req.param('orderId'));
+  const orderPayments = await refreshOrderPayments(order.id);
+  const fresh = await getOwnOrder(user.id, order.id);
+  return c.json({
+    data: {
+      ...forCustomer(fresh),
+      paid: fresh.status !== 'pending' && fresh.status !== 'cancelled',
+      payments: orderPayments.map(publicPayment),
+    },
+  });
 });
 
 /**

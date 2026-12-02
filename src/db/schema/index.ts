@@ -93,3 +93,5 @@ export {
   type Coupon,
   couponType,   
 } from './orders';
+// Payments
+export { payments, paymentsRelations, type Payment, type NewPayment } from './payments';

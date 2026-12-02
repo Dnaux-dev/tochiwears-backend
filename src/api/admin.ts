@@ -4,6 +4,7 @@
  */
 
 import { Hono, type Context } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
 import { and, asc, desc, eq, ilike, inArray, isNull, or, sql } from 'drizzle-orm';
 import { db } from '@/db';
 import {
@@ -22,7 +23,9 @@ import { getAuth, type AppEnv } from '@/lib/middleware';
 import { ApiError, parseBody, parseQuery } from '@/lib/http';
 import { imageUrl } from '@/lib/catalog';
 import { getOrderWithItems, transitionOrder } from '@/lib/orders';
+import { listPayments, refreshOrderPayments } from '@/lib/payments';
 import { assertStatesFree, withStateCount } from '@/lib/delivery';
+import { uniqueSlug } from '@/lib/slug';
 import {
   cloudinaryEnabled,
   createUploadSignature,
@@ -30,6 +33,9 @@ import {
   isOwnPublicId,
   isPublicId,
   ROOT_FOLDER,
+  ALLOWED_MIME_TYPES,
+  MAX_FILE_BYTES,
+  uploadImage,
 } from '@/lib/cloudinary';
 import {
   addProductImageSchema,
@@ -75,22 +81,42 @@ const REVENUE_STATUSES = ['paid', 'processing', 'shipped', 'delivered'] as const
  * POST /admin/products
  */
 app.post('/products', async (c) => {
-  const { categoryIds, ...input } = await parseBody(c, createProductSchema);
+  const { categoryIds, images, slug: requestedSlug, ...input } = await parseBody(c, createProductSchema);
+  const bad = images?.find((i) => i.publicId && !isOwnPublicId(i.publicId));
+  if (bad) throw new ApiError(400, `publicId must come from POST /admin/uploads (got "${bad.publicId}")`);
 
-  const product = await db.transaction(async (tx) => {
+  const { product, savedImages } = await db.transaction(async (tx) => {
+    const slug = requestedSlug ?? (await uniqueSlug(input.name, products, products.slug, tx));
     const [created] = await tx
       .insert(products)
-      .values({ ...input, publishedAt: input.status === 'published' ? new Date() : null })
+      .values({ ...input, slug, publishedAt: input.status === 'published' ? new Date() : null })
       .returning();
     if (categoryIds?.length) {
       await tx
         .insert(productCategories)
         .values([...new Set(categoryIds)].map((categoryId) => ({ productId: created.id, categoryId })));
     }
-    return created;
+    const saved = images?.length
+      ? await tx
+          .insert(productImages)
+          .values(
+            images.map((img, position) => ({
+              productId: created.id,
+              storageKey: (img.publicId ?? img.url)!,
+              alt: img.alt ?? null,
+              colour: img.colour ?? null,
+              position,
+            })),
+          )
+          .returning()
+      : [];
+    return { product: created, savedImages: saved };
   });
 
-  return c.json({ data: product }, 201);
+  return c.json(
+    { data: { ...product, images: savedImages.map((i) => ({ ...i, url: imageUrl(i.storageKey) })) } },
+    201,
+  );
 });
 
 /**
@@ -249,6 +275,80 @@ app.put('/products/:id/categories', async (c) => {
 /* ========================================
    PRODUCT IMAGES
    ======================================== */
+
+/* ========================================
+   IMAGE UPLOAD (one step)
+   ======================================== */
+
+const uploadLimit = bodyLimit({
+  maxSize: MAX_FILE_BYTES + 512 * 1024,
+  onError: (c) => c.json({ error: `Image is too large (max ${MAX_FILE_BYTES / 1024 / 1024} MB)` }, 413),
+});
+
+/** Read and check the `file` field of a multipart/form-data request. */
+async function readImageFile(c: Context) {
+  if (!cloudinaryEnabled) throw new ApiError(503, 'Image uploads are not configured on the server');
+  if (!c.req.header('content-type')?.includes('multipart/form-data')) {
+    throw new ApiError(400, 'Send the image as multipart/form-data with a "file" field');
+  }
+  const form = await c.req.parseBody();
+  const file = form.file;
+  if (!(file instanceof File)) throw new ApiError(400, 'Attach the image in a field named "file"');
+  if (!ALLOWED_MIME_TYPES.includes(file.type)) {
+    throw new ApiError(400, 'Only JPG, PNG, WebP or AVIF images are allowed', { received: file.type || 'unknown' });
+  }
+  if (file.size > MAX_FILE_BYTES) throw new ApiError(413, `Image is too large (max ${MAX_FILE_BYTES / 1024 / 1024} MB)`);
+  const text = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+  return { file, alt: text(form.alt), colour: text(form.colour) };
+}
+
+async function sendToCloudinary(file: File, folder: string) {
+  try {
+    return await uploadImage(file, file.name || 'image', folder);
+  } catch (err) {
+    console.error('Cloudinary upload failed:', err);
+    throw new ApiError(502, 'Image upload failed. Please try again.', { reason: (err as Error).message });
+  }
+}
+
+/**
+ * POST /admin/uploads
+ * multipart/form-data: file. Uploads to Cloudinary and returns { publicId, url }
+ * so the form can preview it, then send publicId in POST /admin/products `images`.
+ */
+app.post('/uploads', uploadLimit, async (c) => {
+  const { file } = await readImageFile(c);
+  const image = await sendToCloudinary(file, `${ROOT_FOLDER}/products`);
+  return c.json({ data: image }, 201);
+});
+
+/**
+ * POST /admin/products/:id/images/upload
+ * multipart/form-data: file, alt?, colour?. Uploads and attaches in one step.
+ */
+app.post('/products/:id/images/upload', uploadLimit, async (c) => {
+  const productId = idParam(c, 'id');
+  const [product] = await db
+    .select({ id: products.id })
+    .from(products)
+    .where(and(eq(products.id, productId), isNull(products.deletedAt)))
+    .limit(1);
+  if (!product) throw new ApiError(404, 'Product not found');
+
+  const { file, alt, colour } = await readImageFile(c);
+  const uploaded = await sendToCloudinary(file, `${ROOT_FOLDER}/products/${productId}`);
+  const [image] = await db
+    .insert(productImages)
+    .values({
+      productId,
+      storageKey: uploaded.publicId,
+      alt,
+      colour,
+      position: sql`(select coalesce(max(${productImages.position}) + 1, 0) from ${productImages} where ${productImages.productId} = ${productId})`,
+    })
+    .returning();
+  return c.json({ data: { ...image, url: uploaded.url, width: uploaded.width, height: uploaded.height } }, 201);
+});
 
 /**
  * POST /admin/uploads/sign
@@ -499,8 +599,9 @@ app.get('/inventory/:variantId/movements', async (c) => {
  * POST /admin/categories
  */
 app.post('/categories', async (c) => {
-  const input = await parseBody(c, createCategorySchema);
-  const [category] = await db.insert(categories).values(input).returning();
+  const { slug: requestedSlug, ...input } = await parseBody(c, createCategorySchema);
+  const slug = requestedSlug ?? (await uniqueSlug(input.name, categories, categories.slug));
+  const [category] = await db.insert(categories).values({ ...input, slug }).returning();
   return c.json({ data: category }, 201);
 });
 
@@ -585,7 +686,19 @@ app.get('/orders', async (c) => {
 app.get('/orders/:id', async (c) => {
   const order = await getOrderWithItems(idParam(c, 'id'));
   if (!order) throw new ApiError(404, 'Order not found');
-  return c.json({ data: order });
+  return c.json({ data: { ...order, payments: await listPayments(order.id) } });
+});
+
+/**
+ * POST /admin/orders/:id/verify-payment
+ * Re-check the order's unfinished Monnify payments (e.g. a customer says they paid).
+ */
+app.post('/orders/:id/verify-payment', async (c) => {
+  const id = idParam(c, 'id');
+  const existing = await getOrderWithItems(id);
+  if (!existing) throw new ApiError(404, 'Order not found');
+  const orderPayments = await refreshOrderPayments(id);
+  return c.json({ data: { ...(await getOrderWithItems(id))!, payments: orderPayments } });
 });
 
 /**

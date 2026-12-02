@@ -84,3 +84,57 @@ export async function destroy(publicId: string): Promise<string> {
   if (!res.ok) throw new Error(json.error?.message || `Cloudinary destroy failed (${res.status})`);
   return json.result ?? 'unknown';
 }
+
+export const ALLOWED_MIME_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif'];
+
+export interface UploadedImage {
+  publicId: string;
+  url: string;
+  width: number;
+  height: number;
+  bytes: number;
+  format: string;
+}
+
+/**
+ * Upload an image file from the server (signed). Used by the one-step admin
+ * upload endpoints, so the frontend only has to send the file to our API.
+ */
+export async function uploadImage(file: Blob, filename: string, folder: string): Promise<UploadedImage> {
+  if (!cloudinaryEnabled) throw new Error('Cloudinary is not configured');
+  const timestamp = Math.floor(Date.now() / 1000);
+  const params = { allowed_formats: ALLOWED_FORMATS, folder, timestamp };
+
+  const form = new FormData();
+  form.append('file', file, filename);
+  form.append('api_key', API_KEY!);
+  form.append('timestamp', String(timestamp));
+  form.append('folder', folder);
+  form.append('allowed_formats', ALLOWED_FORMATS);
+  form.append('signature', sign(params));
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUD_NAME}/image/upload`, {
+    method: 'POST',
+    body: form,
+    signal: AbortSignal.timeout(60_000),
+  });
+  const json = (await res.json().catch(() => ({}))) as {
+    public_id?: string;
+    width?: number;
+    height?: number;
+    bytes?: number;
+    format?: string;
+    error?: { message?: string };
+  };
+  if (!res.ok || !json.public_id) {
+    throw new Error(json.error?.message || `Cloudinary upload failed (${res.status})`);
+  }
+  return {
+    publicId: json.public_id,
+    url: deliveryUrl(json.public_id),
+    width: json.width ?? 0,
+    height: json.height ?? 0,
+    bytes: json.bytes ?? 0,
+    format: json.format ?? '',
+  };
+}

@@ -221,6 +221,11 @@ export interface TransitionOptions {
   adminNotes?: string;
   /** Recorded as inventory_movements.note context. */
   actorId?: string;
+  /**
+   * For confirmed payments: money has been taken, so a stock shortfall must
+   * not block marking the order paid. Take what's on hand and flag the order.
+   */
+  allowShortfall?: boolean;
 }
 
 /**
@@ -243,6 +248,7 @@ export async function transitionOrder(orderId: string, next: OrderStatus, opts: 
     const note = opts.actorId ? `by ${opts.actorId}` : null;
     const patch: Partial<Order> = { status: next };
 
+    let shortfallNote: string | null = null;
     if (next === 'paid') {
       const locked = await lockInventory(tx, items.map((i) => i.variantId));
       const byVariant = new Map(locked.map((row) => [row.variantId, row]));
@@ -251,7 +257,12 @@ export async function transitionOrder(orderId: string, next: OrderStatus, opts: 
         const row = byVariant.get(i.variantId);
         return !row?.allowBackorder && (row?.quantity ?? 0) < i.quantity;
       });
-      if (short.length) {
+      if (short.length && opts.allowShortfall) {
+        const lines = short.map(
+          (i) => `${i.sku}: needs ${i.quantity}, ${byVariant.get(i.variantId)?.quantity ?? 0} on hand`,
+        );
+        shortfallNote = `⚠️ PAID BUT SHORT ON STOCK — restock or refund. ${lines.join('; ')}`;
+      } else if (short.length) {
         throw new ApiError(409, 'Not enough stock on hand to fulfil this order', {
           items: short.map((i) => ({
             sku: i.sku,
@@ -316,6 +327,9 @@ export async function transitionOrder(orderId: string, next: OrderStatus, opts: 
     if (next === 'delivered') patch.deliveredAt = new Date();
     if (opts.trackingNumber !== undefined) patch.trackingNumber = opts.trackingNumber;
     if (opts.adminNotes !== undefined) patch.adminNotes = opts.adminNotes;
+    if (shortfallNote) {
+      patch.adminNotes = [patch.adminNotes ?? order.adminNotes, shortfallNote].filter(Boolean).join('\n');
+    }
 
     await tx.update(orders).set(patch).where(eq(orders.id, order.id));
     return (await getOrderWithItems(order.id, tx))!;

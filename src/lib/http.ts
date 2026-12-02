@@ -24,11 +24,15 @@ export async function parseBody<T extends z.ZodType>(
   c: Context,
   schema: T,
 ): Promise<z.output<T>> {
-  let body: unknown;
-  try {
-    body = await c.req.json();
-  } catch {
-    throw new ApiError(400, 'Request body must be valid JSON');
+  const text = await c.req.text();
+  let body: unknown = {};
+  // An empty body is treated as {} so endpoints whose fields are all optional work without one.
+  if (text.trim()) {
+    try {
+      body = JSON.parse(text);
+    } catch {
+      throw new ApiError(400, 'Request body must be valid JSON');
+    }
   }
   return validate(schema, body);
 }

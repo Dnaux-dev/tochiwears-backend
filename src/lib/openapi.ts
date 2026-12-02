@@ -67,6 +67,7 @@ export const openApiSpec = {
       '- Errors are `{ "error": string, "details"?: object }`. 409 means a conflict (duplicate, stock ran out).',
       '- All money is integer **kobo** (`priceKobo: 250000` = ₦2,500).',
       '- Delivery: Lagos ₦3,000, elsewhere ₦4,000 by default; admins edit fees via /admin/delivery-zones.',
+      '- Payments: POST /orders/{id}/pay → redirect to checkoutUrl (Monnify) → POST /orders/{id}/verify-payment on return.',
       '- Stock is held for 15 minutes when an order is placed; payment confirmation turns the hold into a sale.',
     ].join('\n'),
   },
@@ -103,7 +104,7 @@ export const openApiSpec = {
         type: 'object',
         properties: {
           id: { type: 'string', format: 'uuid' },
-          slug: { type: 'string', example: 'belt' },
+          slug: { type: 'string', example: 'belt', description: 'Optional on create: generated from the name if omitted.' },
           name: { type: 'string', example: 'Belt' },
           description: nullableString,
           parentId: { ...nullableString, format: 'uuid' },
@@ -323,9 +324,9 @@ export const openApiSpec = {
       /* ---------- Admin ---------- */
       CreateProductRequest: {
         type: 'object',
-        required: ['slug', 'name'],
+        required: ['name'],
         properties: {
-          slug: { type: 'string', example: 'black-leather-belt' },
+          slug: { type: 'string', example: 'black-leather-belt', description: 'Optional. Generated from the name if omitted (made unique with -2, -3…). Lowercase letters, numbers and hyphens.' },
           name: { type: 'string', example: 'Black Leather Belt' },
           description: { type: 'string' },
           status: { type: 'string', enum: ['draft', 'published', 'archived'], default: 'draft' },
@@ -333,6 +334,19 @@ export const openApiSpec = {
           metaTitle: { type: 'string' },
           metaDescription: { type: 'string' },
           categoryIds: { type: 'array', items: { type: 'string', format: 'uuid' } },
+          images: {
+            type: 'array',
+            description: 'Images uploaded first with POST /admin/uploads. The first is the main image.',
+            items: {
+              type: 'object',
+              properties: {
+                publicId: { type: 'string', example: 'tochiwears/products/abc123' },
+                url: { type: 'string', description: 'Alternative to publicId: an external image URL' },
+                alt: { type: 'string', example: 'Black belt, front' },
+                colour: { type: 'string', example: 'Black' },
+              },
+            },
+          },
         },
       },
       UpdateProductRequest: {
@@ -653,6 +667,53 @@ export const openApiSpec = {
         responses: { '200': ok('Order', data(ref('Order'))), '404': ok('Not found') },
       },
     },
+    '/orders/{orderId}/pay': {
+      post: {
+        tags: ['Orders'],
+        summary: 'Pay for an order (Monnify checkout)',
+        description: [
+          'Starts or resumes a Monnify checkout for a pending order and re-holds its stock for 45 minutes.',
+          'Redirect the customer to data.checkoutUrl (card, bank transfer or USSD).',
+          'Afterwards Monnify sends them to PAYMENT_REDIRECT_URL (default CLIENT_URL/checkout/complete)?orderId=…&paymentReference=…;',
+          'that page should call POST /orders/{orderId}/verify-payment.',
+        ].join(' '),
+        security: auth,
+        parameters: [path('orderId')],
+        responses: {
+          '200': ok('Checkout ready', data({
+            type: 'object',
+            properties: {
+              checkoutUrl: { type: 'string' },
+              paymentReference: { type: 'string', example: 'ORD-20261130-7K2QXM-A1B2C3' },
+              amountKobo: kobo,
+              reused: { type: 'boolean', description: 'True if an unfinished checkout from the last 30 minutes was returned' },
+            },
+          })),
+          '400': ok('Order is not pending'),
+          '409': ok('An item sold out since the order was placed'),
+          '502': ok('Monnify could not start the payment (details.reason)'),
+          '503': ok('Payments not configured on the server'),
+        },
+      },
+    },
+    '/orders/{orderId}/verify-payment': {
+      post: {
+        tags: ['Orders'],
+        summary: 'Check payment status (call from the payment-complete page)',
+        description: 'Asks Monnify for the real status and updates the order. data.paid is true once the order is paid.',
+        security: auth,
+        parameters: [path('orderId')],
+        responses: { '200': ok('Order with payments and data.paid'), '404': ok('Not found') },
+      },
+    },
+    '/payments/monnify/webhook': {
+      post: {
+        tags: ['Orders'],
+        summary: 'Monnify webhook (for Monnify only)',
+        description: 'Set this URL in the Monnify dashboard. Requires a valid monnify-signature header (HMAC-SHA512 of the body with the secret key). The status is always re-checked with the Monnify API.',
+        responses: { '200': ok('Received'), '401': ok('Bad signature') },
+      },
+    },
     '/orders/{orderId}/cancel': {
       post: {
         tags: ['Orders'],
@@ -714,10 +775,80 @@ export const openApiSpec = {
         responses: { '200': ok('Categories now assigned'), ...adminErrors },
       },
     },
+    '/admin/uploads': {
+      post: {
+        tags: ['Admin: Catalogue'],
+        summary: 'Upload an image (one step)',
+        description: [
+          'Send the image file as multipart/form-data in a field named "file".',
+          'Returns { publicId, url } — show url as the preview, then include { publicId } in POST /admin/products `images`',
+          '(or POST /admin/products/{id}/images for an existing product).',
+        ].join(' '),
+        security: auth,
+        requestBody: {
+          required: true,
+          content: {
+            'multipart/form-data': {
+              schema: {
+                type: 'object',
+                required: ['file'],
+                properties: {
+                  file: { type: 'string', format: 'binary', description: 'JPG, PNG, WebP or AVIF, max 10 MB' },
+                  
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          '201': ok('Uploaded', data({
+            type: 'object',
+            properties: {
+              publicId: { type: 'string' },
+              url: { type: 'string', description: 'Optimised image URL (auto WebP/AVIF)' },
+              width: { type: 'integer' },
+              height: { type: 'integer' },
+              bytes: { type: 'integer' },
+              format: { type: 'string' },
+            },
+          })),
+          '400': ok('Not an image / no file field'),
+          '413': ok('Larger than 10 MB'),
+          '502': ok('Cloudinary rejected the upload'),
+          '503': ok('Image uploads not configured'),
+        },
+      },
+    },
+    '/admin/products/{id}/images/upload': {
+      post: {
+        tags: ['Admin: Catalogue'],
+        summary: 'Upload an image straight onto a product (one step)',
+        description: 'multipart/form-data with file, plus optional alt and colour. Added to the end of the gallery.',
+        security: auth,
+        parameters: [path('id')],
+        requestBody: {
+          required: true,
+          content: {
+            'multipart/form-data': {
+              schema: {
+                type: 'object',
+                required: ['file'],
+                properties: {
+                  file: { type: 'string', format: 'binary', description: 'JPG, PNG, WebP or AVIF, max 10 MB' },
+                  alt: { type: 'string' },
+                  colour: { type: 'string' },
+                },
+              },
+            },
+          },
+        },
+        responses: { '201': ok('Image attached (includes url)'), '400': ok('Not an image'), '404': ok('Product not found'), '413': ok('Larger than 10 MB') },
+      },
+    },
     '/admin/uploads/sign': {
       post: {
         tags: ['Admin: Catalogue'],
-        summary: 'Get a signed Cloudinary upload',
+        summary: 'Advanced: signed direct-to-Cloudinary upload',
         description: [
           'Image upload flow:',
           '1. POST here with { productId }.',
@@ -857,6 +988,16 @@ export const openApiSpec = {
         security: auth,
         parameters: [path('id')],
         responses: { '200': ok('Order', data(ref('Order'))), '404': ok('Not found') },
+      },
+    },
+    '/admin/orders/{id}/verify-payment': {
+      post: {
+        tags: ['Admin: Orders & Customers'],
+        summary: "Re-check an order's Monnify payments",
+        description: 'Use when a customer says they paid but the order is still pending.',
+        security: auth,
+        parameters: [path('id')],
+        responses: { '200': ok('Order with items and payments'), '404': ok('Not found') },
       },
     },
     '/admin/orders/{id}/status': {

@@ -14,6 +14,13 @@ export const pool = new Pool({
   ssl: isLocal ? false : { rejectUnauthorized: false },
 });
 
+// Neon closes idle connections (and suspends idle compute). Without a listener,
+// an error on an idle pooled client is an unhandled 'error' event that crashes
+// the process. Log it; the pool discards that client and opens a new one later.
+pool.on('error', (err) => {
+  console.warn('Postgres idle client error (connection will be replaced):', err.message);
+});
+
 export const db = drizzle(pool);
 
 /** A transaction handle, as passed to the db.transaction() callback. */

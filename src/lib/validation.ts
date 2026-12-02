@@ -96,8 +96,19 @@ export const emailVerificationSchema = z.object({
    PRODUCT VALIDATION
    ======================================== */
 
+/** An already-uploaded image (from POST /admin/uploads) to attach to a product. */
+export const productImageInput = z
+  .object({
+    publicId: z.string().trim().min(1).optional(),
+    url: z.string().trim().url().optional(),
+    alt: optionalText,
+    colour: optionalText,
+  })
+  .refine((v) => v.publicId || v.url, { message: 'publicId or url is required' });
+
 export const createProductSchema = z.object({
-  slug,
+  /** Optional: generated from the name when omitted. */
+  slug: slug.optional(),
   name: z.string().trim().min(1, 'Product name is required'),
   description: optionalText,
   status: z.enum(['draft', 'published', 'archived']).default('draft'),
@@ -105,6 +116,8 @@ export const createProductSchema = z.object({
   metaTitle: optionalText,
   metaDescription: optionalText,
   categoryIds: z.array(uuidParam).optional(),
+  /** Images uploaded beforehand with POST /admin/uploads; first one is the main image. */
+  images: z.array(productImageInput).max(20).optional(),
 });
 
 export const updateProductSchema = z.object({
@@ -193,7 +206,8 @@ export const updateInventorySchema = z
    ======================================== */
 
 export const createCategorySchema = z.object({
-  slug,
+  /** Optional: generated from the name when omitted. */
+  slug: slug.optional(),
   name: z.string().trim().min(1, 'Category name is required'),
   description: optionalText,
   parentId: uuidParam.optional(),

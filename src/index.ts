@@ -4,6 +4,7 @@ import { cors } from 'hono/cors';
 import { logger } from 'hono/logger';
 import productsApi, { categoriesApi } from './api/products';
 import deliveryApi from './api/delivery';
+import paymentsApi from './api/payments';
 import cartApi from './api/cart';
 import ordersApi from './api/orders';
 import adminApi from './api/admin';
@@ -114,6 +115,9 @@ app.route('/api/delivery-fees', deliveryApi);
    ======================================== */
 
 app.route('/auth', authApi);
+
+// Payment provider webhooks (signature-verified, no user auth)
+app.route('/payments', paymentsApi);
 
 /* ========================================
    CUSTOMER ROUTES (PROTECTED)
