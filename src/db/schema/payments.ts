@@ -1,6 +1,6 @@
 /**
  * Tochiwears — Payments
- * One row per checkout attempt with the payment provider (Monnify).
+ * One row per checkout attempt with the payment provider (Paystack).
  */
 
 import { relations } from 'drizzle-orm';
@@ -15,16 +15,16 @@ export const payments = pgTable(
     orderId: uuid('order_id')
       .notNull()
       .references(() => orders.id, { onDelete: 'restrict' }),
-    provider: text('provider').notNull().default('monnify'),
-    /** Our reference sent to the provider (Monnify paymentReference). Unique per attempt. */
+    provider: text('provider').notNull().default('paystack'),
+    /** Our reference sent to the provider (Paystack reference). Unique per attempt. */
     reference: text('reference').notNull().unique(),
-    /** Provider's own reference (Monnify transactionReference). */
+    /** Provider's own id for the transaction (Paystack transaction id). */
     providerReference: text('provider_reference'),
     amountKobo: bigint('amount_kobo', { mode: 'number' }).notNull(),
     amountPaidKobo: bigint('amount_paid_kobo', { mode: 'number' }),
     /** pending | paid | partially_paid | failed | expired */
     status: text('status').notNull().default('pending'),
-    /** Raw provider status, e.g. PAID, PENDING, PARTIALLY_PAID, EXPIRED. */
+    /** Raw provider status, e.g. success, abandoned, failed. */
     providerStatus: text('provider_status'),
     checkoutUrl: text('checkout_url'),
     paymentMethod: text('payment_method'),

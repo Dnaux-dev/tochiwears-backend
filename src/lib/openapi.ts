@@ -67,7 +67,7 @@ export const openApiSpec = {
       '- Errors are `{ "error": string, "details"?: object }`. 409 means a conflict (duplicate, stock ran out).',
       '- All money is integer **kobo** (`priceKobo: 250000` = ₦2,500).',
       '- Delivery: Lagos ₦3,000, elsewhere ₦4,000 by default; admins edit fees via /admin/delivery-zones.',
-      '- Payments: POST /orders/{id}/pay → redirect to checkoutUrl (Monnify) → POST /orders/{id}/verify-payment on return.',
+      '- Payments: POST /orders/{id}/pay → redirect to checkoutUrl (Paystack) → POST /orders/{id}/verify-payment on return.',
       '- Stock is held for 15 minutes when an order is placed; payment confirmation turns the hold into a sale.',
     ].join('\n'),
   },
@@ -670,11 +670,11 @@ export const openApiSpec = {
     '/orders/{orderId}/pay': {
       post: {
         tags: ['Orders'],
-        summary: 'Pay for an order (Monnify checkout)',
+        summary: 'Pay for an order (Paystack checkout)',
         description: [
-          'Starts or resumes a Monnify checkout for a pending order and re-holds its stock for 45 minutes.',
-          'Redirect the customer to data.checkoutUrl (card, bank transfer or USSD).',
-          'Afterwards Monnify sends them to PAYMENT_REDIRECT_URL (default CLIENT_URL/checkout/complete)?orderId=…&paymentReference=…;',
+          'Starts or resumes a Paystack checkout for a pending order and re-holds its stock for 45 minutes.',
+          'Redirect the customer to data.checkoutUrl (card, bank transfer, USSD and other Paystack channels).',
+          'Afterwards Paystack sends them to PAYMENT_REDIRECT_URL (default CLIENT_URL/checkout/complete)?orderId=…&reference=… (or &cancelled=1 if they cancel);',
           'that page should call POST /orders/{orderId}/verify-payment.',
         ].join(' '),
         security: auth,
@@ -691,7 +691,7 @@ export const openApiSpec = {
           })),
           '400': ok('Order is not pending'),
           '409': ok('An item sold out since the order was placed'),
-          '502': ok('Monnify could not start the payment (details.reason)'),
+          '502': ok('Paystack could not start the payment (details.reason)'),
           '503': ok('Payments not configured on the server'),
         },
       },
@@ -700,17 +700,17 @@ export const openApiSpec = {
       post: {
         tags: ['Orders'],
         summary: 'Check payment status (call from the payment-complete page)',
-        description: 'Asks Monnify for the real status and updates the order. data.paid is true once the order is paid.',
+        description: 'Asks Paystack for the real status and updates the order. data.paid is true once the order is paid.',
         security: auth,
         parameters: [path('orderId')],
         responses: { '200': ok('Order with payments and data.paid'), '404': ok('Not found') },
       },
     },
-    '/payments/monnify/webhook': {
+    '/payments/paystack/webhook': {
       post: {
         tags: ['Orders'],
-        summary: 'Monnify webhook (for Monnify only)',
-        description: 'Set this URL in the Monnify dashboard. Requires a valid monnify-signature header (HMAC-SHA512 of the body with the secret key). The status is always re-checked with the Monnify API.',
+        summary: 'Paystack webhook (for Paystack only)',
+        description: 'Set this URL in Paystack → Settings → API Keys & Webhooks. Requires a valid x-paystack-signature header (HMAC-SHA512 of the body with the secret key). The status is always re-checked with Paystack\'s verify API.',
         responses: { '200': ok('Received'), '401': ok('Bad signature') },
       },
     },
@@ -993,7 +993,7 @@ export const openApiSpec = {
     '/admin/orders/{id}/verify-payment': {
       post: {
         tags: ['Admin: Orders & Customers'],
-        summary: "Re-check an order's Monnify payments",
+        summary: "Re-check an order's Paystack payments",
         description: 'Use when a customer says they paid but the order is still pending.',
         security: auth,
         parameters: [path('id')],

@@ -1990,7 +1990,7 @@
           ]
         },
         {
-          "name": "Pay for order (Monnify checkout)",
+          "name": "Pay for order (Paystack checkout)",
           "request": {
             "method": "POST",
             "header": [],
@@ -2005,7 +2005,7 @@
                 "pay"
               ]
             },
-            "description": "Returns data.checkoutUrl \u2014 open it in a browser to pay (sandbox: use Monnify test cards). Calling again within 30 min returns the same checkout. 503 = Monnify not configured; 409 = item sold out.",
+            "description": "Returns data.checkoutUrl \u2014 open it in a browser to pay (test mode: use Paystack's test card 4084 0840 8408 4081, any future expiry, CVV 408). Calling again within 30 min returns the same checkout. 503 = Paystack not configured; 409 = item sold out.",
             "auth": {
               "type": "bearer",
               "bearer": [
@@ -2046,7 +2046,7 @@
                 "verify-payment"
               ]
             },
-            "description": "Call after paying (this is what the payment-complete page does). data.paid becomes true once Monnify confirms full payment.",
+            "description": "Call after paying (this is what the payment-complete page does). data.paid becomes true once Paystack confirms full payment.",
             "auth": {
               "type": "bearer",
               "bearer": [
@@ -2224,7 +2224,7 @@
           ]
         },
         {
-          "name": "Re-check Monnify payment",
+          "name": "Re-check Paystack payment",
           "request": {
             "method": "POST",
             "header": [],

@@ -62,9 +62,9 @@ app.get('/:orderId', async (c) => {
 
 /**
  * POST /orders/:orderId/pay
- * Starts (or resumes) Monnify checkout for a pending order. Redirect the
- * customer to data.checkoutUrl. Afterwards Monnify sends them to
- * PAYMENT_REDIRECT_URL?orderId=…&paymentReference=…
+ * Starts (or resumes) Paystack checkout for a pending order. Redirect the
+ * customer to data.checkoutUrl. Afterwards Paystack sends them to
+ * PAYMENT_REDIRECT_URL?orderId=…&reference=…
  */
 app.post('/:orderId/pay', async (c) => {
   const { user } = getAuth(c);
@@ -82,7 +82,7 @@ app.post('/:orderId/pay', async (c) => {
 
 /**
  * POST /orders/:orderId/verify-payment
- * Call from the payment-complete page: checks with Monnify and updates the order.
+ * Call from the payment-complete page: checks with Paystack and updates the order.
  */
 app.post('/:orderId/verify-payment', async (c) => {
   const { user } = getAuth(c);

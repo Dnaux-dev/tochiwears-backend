@@ -1,12 +1,12 @@
 /**
- * Tochiwears — Order payments via Monnify
+ * Tochiwears — Order payments via Paystack
  *
- * 1. startPayment: re-hold the order's stock, create a Monnify checkout, return checkoutUrl.
- * 2. Customer pays on Monnify; Monnify redirects to the frontend and sends a webhook.
- * 3. refreshPayment (from the webhook, the redirect page, or an admin) asks Monnify for the
+ * 1. startPayment: re-hold the order's stock, create a Paystack checkout, return checkoutUrl.
+ * 2. Customer pays on Paystack; Paystack redirects to the frontend and sends a webhook.
+ * 3. refreshPayment (from the webhook, the redirect page, or an admin) asks Paystack for the
  *    real status and, once fully paid, marks the order paid (which deducts stock).
  *
- * Status is only ever taken from Monnify's API, never from a webhook body or redirect.
+ * Status is only ever taken from Paystack's API, never from a webhook body or redirect.
  */
 
 import crypto from 'node:crypto';
@@ -17,15 +17,14 @@ import { ApiError } from '@/lib/http';
 import { getAvailability } from '@/lib/catalog';
 import { transitionOrder } from '@/lib/orders';
 import {
-  getTransactionByPaymentReference,
   initTransaction,
-  MonnifyError,
-  monnifyEnabled,
-  nairaToKobo,
+  PaystackError,
+  paystackEnabled,
+  verifyTransaction,
   type TransactionStatus,
-} from '@/lib/monnify';
+} from '@/lib/paystack';
 
-/** Monnify checkout links last ~40 minutes; hold stock a little longer. */
+/** How long stock stays reserved while the customer is on the checkout page. */
 const CHECKOUT_HOLD_MINUTES = 45;
 /** Reuse an unfinished checkout instead of creating a new one within this window. */
 const REUSE_CHECKOUT_MINUTES = 30;
@@ -39,7 +38,7 @@ const PAYMENT_REDIRECT_URL = (process.env.PAYMENT_REDIRECT_URL || `${CLIENT_URL}
 export type PaymentStatus = 'pending' | 'paid' | 'partially_paid' | 'failed' | 'expired';
 
 function assertEnabled() {
-  if (!monnifyEnabled) throw new ApiError(503, 'Online payment is not configured on the server');
+  if (!paystackEnabled) throw new ApiError(503, 'Online payment is not configured on the server');
 }
 
 /** Fields safe to show customers. */
@@ -129,52 +128,51 @@ export async function startPayment(user: User, orderId: string) {
   const reference = `${order.orderNumber}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
   const [payment] = await db
     .insert(payments)
-    .values({ orderId: order.id, reference, amountKobo: order.totalKobo })
+    .values({ orderId: order.id, provider: 'paystack', reference, amountKobo: order.totalKobo })
     .returning();
 
   try {
     const result = await initTransaction({
       amountKobo: order.totalKobo,
-      customerName: [order.customerFirstName, order.customerLastName].filter(Boolean).join(' ') || order.customerEmail,
-      customerEmail: order.customerEmail,
-      paymentReference: reference,
-      paymentDescription: `Tochiwears order ${order.orderNumber}`,
-      redirectUrl: `${PAYMENT_REDIRECT_URL}?orderId=${order.id}`,
-      metadata: { orderId: order.id, orderNumber: order.orderNumber },
+      email: order.customerEmail,
+      reference,
+      callbackUrl: `${PAYMENT_REDIRECT_URL}?orderId=${order.id}`,
+      metadata: {
+        orderId: order.id,
+        orderNumber: order.orderNumber,
+        cancel_action: `${PAYMENT_REDIRECT_URL}?orderId=${order.id}&cancelled=1`,
+        custom_fields: [{ display_name: 'Order', variable_name: 'order_number', value: order.orderNumber }],
+      },
     });
     const [updated] = await db
       .update(payments)
-      .set({ providerReference: result.transactionReference, checkoutUrl: result.checkoutUrl })
+      .set({ providerReference: result.access_code, checkoutUrl: result.authorization_url })
       .where(eq(payments.id, payment.id))
       .returning();
     return { payment: updated, reused: false };
   } catch (err) {
     await db.update(payments).set({ status: 'failed', providerStatus: 'INIT_FAILED' }).where(eq(payments.id, payment.id));
-    if (err instanceof MonnifyError) {
-      console.error(`Monnify init failed for ${reference}:`, err.message);
-      throw new ApiError(502, 'Could not start payment with Monnify. Please try again.', { reason: err.message });
+    if (err instanceof PaystackError) {
+      console.error(`Paystack init failed for ${reference}:`, err.message);
+      throw new ApiError(502, 'Could not start payment. Please try again.', { reason: err.message });
     }
     throw err;
   }
 }
 
 function normalize(tx: TransactionStatus, expectedKobo: number): { status: PaymentStatus; paidKobo: number } {
-  const paidKobo = nairaToKobo(tx.amountPaid ?? 0);
-  switch ((tx.paymentStatus || '').toUpperCase()) {
-    case 'PAID':
-    case 'OVERPAID':
+  switch ((tx.status || '').toLowerCase()) {
+    case 'success': {
+      const paidKobo = tx.currency === 'NGN' ? Math.round(tx.amount) : 0;
       return { status: paidKobo >= expectedKobo ? 'paid' : 'partially_paid', paidKobo };
-    case 'PARTIALLY_PAID':
-      return { status: 'partially_paid', paidKobo };
-    case 'EXPIRED':
-      return { status: 'expired', paidKobo };
-    case 'FAILED':
-    case 'CANCELLED':
-    case 'ABANDONED':
-    case 'REVERSED':
-      return { status: 'failed', paidKobo };
+    }
+    case 'failed':
+    case 'reversed':
+      return { status: 'failed', paidKobo: 0 };
+    // "abandoned" is what Paystack reports for a checkout that was opened but not
+    // finished yet, so it must stay pending: the customer may still pay.
     default:
-      return { status: 'pending', paidKobo };
+      return { status: 'pending', paidKobo: 0 };
   }
 }
 
@@ -186,17 +184,17 @@ async function appendAdminNote(orderId: string, note: string) {
 }
 
 /**
- * Ask Monnify for a payment's real status and apply it. Idempotent: safe to
+ * Ask Paystack for a payment's real status and apply it. Idempotent: safe to
  * call from the webhook, the redirect page and admins at the same time.
  */
 export async function refreshPayment(payment: Payment): Promise<Payment> {
   assertEnabled();
   let tx: TransactionStatus;
   try {
-    tx = await getTransactionByPaymentReference(payment.reference);
+    tx = await verifyTransaction(payment.reference);
   } catch (err) {
-    if (err instanceof MonnifyError) {
-      throw new ApiError(502, 'Could not check payment status with Monnify', { reason: err.message });
+    if (err instanceof PaystackError) {
+      throw new ApiError(502, 'Could not check payment status with Paystack', { reason: err.message });
     }
     throw err;
   }
@@ -208,11 +206,11 @@ export async function refreshPayment(payment: Payment): Promise<Payment> {
     .update(payments)
     .set({
       status: nextStatus,
-      providerStatus: tx.paymentStatus,
-      providerReference: tx.transactionReference || payment.providerReference,
+      providerStatus: tx.status,
+      providerReference: tx.id ? String(tx.id) : payment.providerReference,
       amountPaidKobo: paidKobo,
-      paymentMethod: tx.paymentMethod ?? payment.paymentMethod,
-      ...(nextStatus === 'paid' && !payment.paidAt && { paidAt: tx.paidOn ? new Date(tx.paidOn) : new Date() }),
+      paymentMethod: tx.channel ?? payment.paymentMethod,
+      ...(nextStatus === 'paid' && !payment.paidAt && { paidAt: tx.paid_at ? new Date(tx.paid_at) : new Date() }),
     })
     .where(eq(payments.id, payment.id))
     .returning();
@@ -233,7 +231,7 @@ async function markOrderPaid(payment: Payment) {
 
   if (order.status === 'pending') {
     try {
-      await transitionOrder(order.id, 'paid', { actorId: `monnify:${payment.reference}`, allowShortfall: true });
+      await transitionOrder(order.id, 'paid', { actorId: `${payment.provider}:${payment.reference}`, allowShortfall: true });
     } catch (err) {
       // Another request (webhook vs redirect) marked it paid first: fine.
       const [now] = await db.select({ status: orders.status }).from(orders).where(eq(orders.id, order.id));

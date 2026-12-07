@@ -691,7 +691,7 @@ app.get('/orders/:id', async (c) => {
 
 /**
  * POST /admin/orders/:id/verify-payment
- * Re-check the order's unfinished Monnify payments (e.g. a customer says they paid).
+ * Re-check the order's unfinished Paystack payments (e.g. a customer says they paid).
  */
 app.post('/orders/:id/verify-payment', async (c) => {
   const id = idParam(c, 'id');
