@@ -1032,6 +1032,26 @@ export const openApiSpec = {
         responses: { '200': ok('Customer'), '404': ok('Not found') },
       },
     },
+    '/admin/delivery-fees': {
+      get: {
+        tags: ['Admin: Orders & Customers'],
+        summary: 'Delivery fee settings (all states + zones)',
+        description: 'For the delivery-fee settings screen: data.states has one row per state with its fee; data.zones groups states that share a fee (edit a zone to change a whole group at once).',
+        security: auth,
+        responses: { '200': ok('States and zones') },
+      },
+    },
+    '/admin/delivery-fees/{state}': {
+      put: {
+        tags: ['Admin: Orders & Customers'],
+        summary: "Set one state's delivery fee",
+        description: 'e.g. PUT /admin/delivery-fees/Ogun { "feeKobo": 350000 }. Zones are reorganised automatically. State names are case-insensitive; "Abuja" = FCT.',
+        security: auth,
+        parameters: [{ name: 'state', in: 'path', required: true, schema: { type: 'string', enum: [...NIGERIAN_STATES] } }],
+        requestBody: { required: true, ...json({ type: 'object', required: ['feeKobo'], properties: { feeKobo: { ...kobo, example: 350000 } } }) },
+        responses: { '200': ok('The state with its new fee', data(ref('DeliveryFee'))), '400': ok('Invalid fee'), '404': ok('Unknown state') },
+      },
+    },
     '/admin/delivery-zones': {
       get: {
         tags: ['Admin: Orders & Customers'],

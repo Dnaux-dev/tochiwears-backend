@@ -24,7 +24,8 @@ import { ApiError, parseBody, parseQuery } from '@/lib/http';
 import { imageUrl } from '@/lib/catalog';
 import { getOrderWithItems, transitionOrder } from '@/lib/orders';
 import { listPayments, refreshOrderPayments } from '@/lib/payments';
-import { assertStatesFree, withStateCount } from '@/lib/delivery';
+import { assertStatesFree, listDeliveryFees, setStateFee, withStateCount } from '@/lib/delivery';
+import { normalizeState } from '@/lib/nigeria';
 import { uniqueSlug } from '@/lib/slug';
 import {
   cloudinaryEnabled,
@@ -802,6 +803,32 @@ app.get('/customers/:id', async (c) => {
 /* ========================================
    DELIVERY ZONES
    ======================================== */
+
+/**
+ * GET /admin/delivery-fees
+ * Everything the delivery-fee settings screen needs: one row per state with
+ * its fee, plus the zones (for editing a whole group's fee at once).
+ */
+app.get('/delivery-fees', async (c) => {
+  const [states, zones] = await Promise.all([
+    listDeliveryFees(),
+    db.select().from(deliveryZones).orderBy(asc(deliveryZones.feeKobo), asc(deliveryZones.name)),
+  ]);
+  return c.json({ data: { states, zones: zones.map(withStateCount) } });
+});
+
+/**
+ * PUT /admin/delivery-fees/:state
+ * Body: { feeKobo }. Sets the fee for one state (e.g. "Ogun", "FCT", "Lagos").
+ */
+app.put('/delivery-fees/:state', async (c) => {
+  const state = normalizeState(decodeURIComponent(c.req.param('state')));
+  if (!state) throw new ApiError(404, 'Unknown state. Use one of the 36 states or FCT.');
+  const { feeKobo } = await parseBody(c, z.object({ feeKobo: z.number().int().nonnegative() }));
+  await setStateFee(state, feeKobo);
+  const states = await listDeliveryFees();
+  return c.json({ data: states.find((s) => s.state === state) });
+});
 
 /**
  * GET /admin/delivery-zones

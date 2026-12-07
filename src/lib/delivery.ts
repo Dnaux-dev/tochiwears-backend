@@ -67,3 +67,41 @@ export async function assertStatesFree(
 export function withStateCount(zone: DeliveryZone) {
   return { ...zone, stateCount: zone.states.length };
 }
+
+/**
+ * Set one state's delivery fee without the caller thinking about zones:
+ * the state moves into an active zone that already charges that fee, or a new
+ * zone named after the state. Zones left with no states are deleted.
+ */
+export async function setStateFee(state: string, feeKobo: number) {
+  await db.transaction(async (tx) => {
+    const zones = await tx.select().from(deliveryZones).for('update');
+    const current = zones.find((z) => z.active && z.states.includes(state));
+    if (current?.feeKobo === feeKobo) return;
+
+    if (current) {
+      const remaining = current.states.filter((s) => s !== state);
+      if (remaining.length) {
+        await tx.update(deliveryZones).set({ states: remaining }).where(eq(deliveryZones.id, current.id));
+      } else {
+        await tx.delete(deliveryZones).where(eq(deliveryZones.id, current.id));
+      }
+    }
+
+    const target = zones.find((z) => z.active && z.feeKobo === feeKobo && z.id !== current?.id);
+    if (target) {
+      await tx
+        .update(deliveryZones)
+        .set({ states: [...target.states, state] })
+        .where(eq(deliveryZones.id, target.id));
+    } else {
+      await tx.insert(deliveryZones).values({
+        name: state,
+        states: [state],
+        feeKobo,
+        estimatedDaysMin: current?.estimatedDaysMin ?? null,
+        estimatedDaysMax: current?.estimatedDaysMax ?? null,
+      });
+    }
+  });
+}

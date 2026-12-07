@@ -2,7 +2,7 @@
   "info": {
     "name": "Tochiwears API",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
-    "description": "Every Tochiwears backend endpoint with example payloads.\n\n**Setup:** import the collection and an environment (Production or Local), then set `adminEmail` and `adminPassword` in the environment.\n\n**Run order:** folders are ordered so you can run the whole collection (Run collection). IDs and tokens created by earlier requests are saved into collection variables and reused by later ones.\n\n**Running against Production creates test data** (a test customer, product, category and orders). The `99 \u00b7 Cleanup` folder deletes the product, variant and category; test orders stay but end up cancelled or delivered.\n\n**Customer account:** Sign up uses the `customerEmail` / `customerPassword` collection variables. Set your own email there, or leave `customerEmail` empty to auto-generate a test address. To run the full collection again with a new account, clear `customerEmail`.\n\n**Money is in kobo** (100 kobo = \u20a61).\n\n**Image upload (folder 05):** pick a JPG/PNG file in the Body tab of the two upload requests before running them. If you run everything without choosing a file, the upload, attach and \"Delete uploaded image\" requests fail; everything else still passes."
+    "description": "Every Tochiwears backend endpoint with example payloads.\n\n**Setup:** import the collection and an environment (Production or Local), then set `adminEmail` and `adminPassword` in the environment.\n\n**Run order:** folders are ordered so you can run the whole collection (Run collection). IDs and tokens created by earlier requests are saved into collection variables and reused by later ones.\n\n**Running against Production creates test data** (a test customer, product, category and orders). The `99 \u00b7 Cleanup` folder deletes the product, variant and category; test orders stay but end up cancelled or delivered.\n\n**Customer account:** Sign up uses the `customerEmail` / `customerPassword` collection variables. Set your own email there, or leave `customerEmail` empty to auto-generate a test address. To run the full collection again with a new account, clear `customerEmail`.\n\n**Payments (Paystack):** folder 08. With a LIVE key on the server, opening a checkoutUrl and paying charges real money.\n\n**Money is in kobo** (100 kobo = \u20a61).\n\n**Image upload (folder 05):** pick a JPG/PNG file in the Body tab of the two upload requests before running them. If you run everything without choosing a file, the upload, attach and \"Delete uploaded image\" requests fail; everything else still passes."
   },
   "variable": [
     {
@@ -115,6 +115,10 @@
     },
     {
       "key": "imageUrl",
+      "value": ""
+    },
+    {
+      "key": "categorySlug",
       "value": ""
     }
   ],
@@ -664,10 +668,10 @@
                 "categories"
               ]
             },
-            "description": "slug: lowercase letters, numbers, hyphens. Optional parentId (uuid) for sub-categories.",
+            "description": "slug is optional: generated from the name (\"Test Category 123\" \u2192 test-category-123). Optional parentId (uuid) for sub-categories.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"slug\": \"test-category-{{runId}}\",\n  \"name\": \"Test Category\",\n  \"description\": \"Created by Postman\",\n  \"position\": 99\n}",
+              "raw": "{\n  \"name\": \"Test Category {{runId}}\",\n  \"description\": \"Created by Postman\",\n  \"position\": 99\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -682,7 +686,8 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 201', () => pm.response.to.have.status(201));",
-                  "const j = pm.response.json(); if (j && j.data.id !== undefined) pm.collectionVariables.set('categoryId', j.data.id);"
+                  "const j = pm.response.json(); if (j && j.data.id !== undefined) pm.collectionVariables.set('categoryId', j.data.id);",
+                  "const j2 = pm.response.json(); if (j2 && j2.data) pm.collectionVariables.set('categorySlug', j2.data.slug);"
                 ]
               }
             }
@@ -796,10 +801,10 @@
                 "products"
               ]
             },
-            "description": "status: draft | published | archived (default draft). categoryIds optional.",
+            "description": "slug is optional: generated from the name and made unique (-2, -3\u2026). Optional images: [{ publicId, alt, colour }] from POST /admin/uploads. status: draft | published | archived.",
             "body": {
               "mode": "raw",
-              "raw": "{\n  \"slug\": \"test-product-{{runId}}\",\n  \"name\": \"Test Leather Belt\",\n  \"description\": \"Created by Postman\",\n  \"status\": \"draft\",\n  \"featured\": false,\n  \"metaTitle\": \"Test Leather Belt\",\n  \"metaDescription\": \"Test product\",\n  \"categoryIds\": [\n    \"{{categoryId}}\"\n  ]\n}",
+              "raw": "{\n  \"name\": \"Test Leather Belt {{runId}}\",\n  \"description\": \"Created by Postman\",\n  \"status\": \"draft\",\n  \"featured\": false,\n  \"metaTitle\": \"Test Leather Belt\",\n  \"metaDescription\": \"Test product\",\n  \"categoryIds\": [\n    \"{{categoryId}}\"\n  ]\n}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -1396,6 +1401,50 @@
               }
             }
           ]
+        },
+        {
+          "name": "Advanced: signed params for direct browser\u2192Cloudinary upload",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/uploads/sign",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "uploads",
+                "sign"
+              ]
+            },
+            "description": "Not needed for normal use (use \"Upload image\" above). Returns uploadUrl + signed fields for uploading straight from the browser to Cloudinary; then send the returned public_id as publicId.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"productId\": \"{{productId}}\"\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
         }
       ],
       "auth": {
@@ -1449,7 +1498,7 @@
             "method": "GET",
             "header": [],
             "url": {
-              "raw": "{{baseUrl}}/api/products?category=test-category-{{runId}}",
+              "raw": "{{baseUrl}}/api/products?category={{categorySlug}}",
               "host": [
                 "{{baseUrl}}"
               ],
@@ -1460,7 +1509,7 @@
               "query": [
                 {
                   "key": "category",
-                  "value": "test-category-{{runId}}"
+                  "value": "{{categorySlug}}"
                 }
               ]
             }
@@ -1829,7 +1878,7 @@
     },
     {
       "name": "08 \u00b7 Orders (customer)",
-      "description": "Uses `customerToken`.",
+      "description": "Uses `customerToken`. Payment flow: Place order \u2192 \"Pay for order\" returns checkoutUrl (Paystack page) \u2192 customer pays \u2192 Paystack redirects to CLIENT_URL/checkout/complete?orderId=\u2026&reference=\u2026 and calls the webhook \u2192 \"Verify payment\" shows data.paid = true.\n\nWith a TEST secret key on the server, pay on the checkout page with Paystack test card 4084 0840 8408 4081, any future expiry, CVV 408 (OTP 123456 if asked). With a LIVE key, opening checkoutUrl charges real money.",
       "item": [
         {
           "name": "Place order (then cancel it)",
@@ -2005,7 +2054,7 @@
                 "pay"
               ]
             },
-            "description": "Returns data.checkoutUrl \u2014 open it in a browser to pay (test mode: use Paystack's test card 4084 0840 8408 4081, any future expiry, CVV 408). Calling again within 30 min returns the same checkout. 503 = Paystack not configured; 409 = item sold out.",
+            "description": "Returns data.checkoutUrl (Paystack checkout page) and data.paymentReference. Open checkoutUrl in a browser to pay. Calling again within 30 min returns the same checkout. 503 = Paystack key not set on the server; 409 = an item sold out; 502 = Paystack error (details.reason).",
             "auth": {
               "type": "bearer",
               "bearer": [
@@ -2065,6 +2114,118 @@
                 "type": "text/javascript",
                 "exec": [
                   "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Paystack webhook: bad signature \u2192 401",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "x-paystack-signature",
+                "value": "not-a-real-signature"
+              },
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments/paystack/webhook",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments",
+                "paystack",
+                "webhook"
+              ]
+            },
+            "description": "Shows that forged notifications are rejected. Real webhooks come from Paystack, signed with your secret key.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event\": \"charge.success\",\n  \"data\": {\n    \"reference\": \"{{paymentReference}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 401', () => pm.response.to.have.status(401));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Paystack webhook: signed simulation",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/payments/paystack/webhook",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "payments",
+                "paystack",
+                "webhook"
+              ]
+            },
+            "description": "Optional. Set the environment variable paystackSecretKey (same key as the server) to sign the request like Paystack does. Even a correctly signed webhook only marks the order paid if Paystack's verify API confirms the payment, so this cannot fake a payment. Skips (returns 401) if paystackSecretKey is empty.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"event\": \"charge.success\",\n  \"data\": {\n    \"reference\": \"{{paymentReference}}\"\n  }\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "auth": {
+              "type": "noauth"
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "const key = pm.environment.get('paystackSecretKey') || '';",
+                  "const body = pm.variables.replaceIn(pm.request.body.raw);",
+                  "const sig = key ? CryptoJS.HmacSHA512(body, key).toString(CryptoJS.enc.Hex) : 'missing-key';",
+                  "pm.request.body.raw = body;",
+                  "pm.request.headers.upsert({ key: 'x-paystack-signature', value: sig });",
+                  "if (!key) console.warn('Set paystackSecretKey in the environment to sign this request.');"
                 ]
               }
             }
@@ -2598,9 +2759,128 @@
       }
     },
     {
-      "name": "10 \u00b7 Admin: delivery zones",
-      "description": "Default zones: Lagos \u20a63,000 and Outside Lagos \u20a64,000. A state can only be in one active zone.",
+      "name": "10 \u00b7 Admin: delivery fees",
+      "description": "Default: Lagos \u20a63,000, every other state \u20a64,000. For a settings screen, use \"Delivery fee settings\" (one row per state) and \"Set one state's fee\". Zones are the groups behind it; edit a zone to change a whole group at once.",
       "item": [
+        {
+          "name": "Delivery fee settings (all states + zones)",
+          "request": {
+            "method": "GET",
+            "header": [],
+            "url": {
+              "raw": "{{baseUrl}}/admin/delivery-fees",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "delivery-fees"
+              ]
+            },
+            "description": "data.states: one row per state with feeKobo. data.zones: the groups."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('37 states', () => pm.expect(pm.response.json().data.states.length).to.eql(37));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Set one state's fee (Ogun \u2192 \u20a63,500)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/delivery-fees/Ogun",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "delivery-fees",
+                "Ogun"
+              ]
+            },
+            "description": "feeKobo is in kobo (350000 = \u20a63,500). Case-insensitive state names; \"Abuja\" = FCT. Zones are reorganised automatically.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"feeKobo\": 350000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));",
+                  "pm.test('Ogun now 350000', () => pm.expect(pm.response.json().data.feeKobo).to.eql(350000));"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "Put Ogun back (\u20a64,000)",
+          "request": {
+            "method": "PUT",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              }
+            ],
+            "url": {
+              "raw": "{{baseUrl}}/admin/delivery-fees/Ogun",
+              "host": [
+                "{{baseUrl}}"
+              ],
+              "path": [
+                "admin",
+                "delivery-fees",
+                "Ogun"
+              ]
+            },
+            "description": "Restores the default so running the collection leaves fees unchanged.",
+            "body": {
+              "mode": "raw",
+              "raw": "{\n  \"feeKobo\": 400000\n}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            }
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "pm.test('status 200', () => pm.response.to.have.status(200));"
+                ]
+              }
+            }
+          ]
+        },
         {
           "name": "List zones",
           "request": {
